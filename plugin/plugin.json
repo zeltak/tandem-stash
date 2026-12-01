@@ -2,6 +2,7 @@
   "tandem": 1,
   "name": "Stash",
   "description": "macOS: while files are dragged anywhere, a stash at the screen edge puts them on shelves 1–4",
+  "settings": "settings",
   "actions": [
     {"title": "Stash: start", "id": "start", "run": ["./start.sh"], "on": "folder", "local": false},
     {"title": "Stash: stop", "id": "stop", "run": ["./stop.sh"], "on": "folder", "local": false},
