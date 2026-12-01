@@ -1,4 +1,5 @@
 import AppKit
+import Carbon
 import ServiceManagement
 
 // Tandem Stash: while files are dragged anywhere on the Mac (Tandem,
@@ -6,7 +7,7 @@ import ServiceManagement
 // takes them onto Tandem's shelves 1–4, through `tandem-fm --shelve`.
 
 let shelfCount = 4
-let zoneSize: CGFloat = 236
+let zoneSizes: [CGFloat] = [190, 236, 290]
 let edgeGap: CGFloat = 18
 
 enum Prefs {
@@ -17,6 +18,104 @@ enum Prefs {
     static var leftEdge: Bool {
         get { UserDefaults.standard.bool(forKey: "leftEdge") }
         set { UserDefaults.standard.set(newValue, forKey: "leftEdge") }
+    }
+    // Appear by the mouse when a drag starts, back to the edge after a drop.
+    static var nearMouse: Bool {
+        get { UserDefaults.standard.bool(forKey: "nearMouse") }
+        set { UserDefaults.standard.set(newValue, forKey: "nearMouse") }
+    }
+    static var size: Int {  // 0 small, 1 medium, 2 large
+        get { min(max(UserDefaults.standard.object(forKey: "size") as? Int ?? 1, 0), zoneSizes.count - 1) }
+        set { UserDefaults.standard.set(newValue, forKey: "size") }
+    }
+    static var zoneSize: CGFloat { zoneSizes[size] }
+    // A click on a shelf opens Tandem's pick window with its files on top.
+    static var clickOpensPick: Bool {
+        get { UserDefaults.standard.object(forKey: "clickOpensPick") as? Bool ?? true }
+        set { UserDefaults.standard.set(newValue, forKey: "clickOpensPick") }
+    }
+    static var shortcut: Shortcut? {
+        get { (UserDefaults.standard.dictionary(forKey: "shortcut")).flatMap(Shortcut.init(dict:)) }
+        set { UserDefaults.standard.set(newValue?.dict, forKey: "shortcut") }
+    }
+}
+
+// MARK: - Global shortcut
+
+struct Shortcut {
+    var keyCode: UInt16
+    var flags: NSEvent.ModifierFlags
+    var key: String
+
+    static let names: [UInt16: String] = [
+        49: "Space", 36: "↩", 48: "⇥", 51: "⌫", 117: "⌦", 123: "←", 124: "→", 125: "↓", 126: "↑",
+        122: "F1", 120: "F2", 99: "F3", 118: "F4", 96: "F5", 97: "F6", 98: "F7", 100: "F8",
+        101: "F9", 109: "F10", 103: "F11", 111: "F12", 105: "F13", 107: "F14", 113: "F15",
+    ]
+
+    init(keyCode: UInt16, flags: NSEvent.ModifierFlags, key: String) {
+        self.keyCode = keyCode
+        self.flags = flags.intersection([.control, .option, .shift, .command])
+        self.key = key
+    }
+
+    init?(event e: NSEvent) {
+        let key = Shortcut.names[e.keyCode] ?? e.charactersIgnoringModifiers?.uppercased() ?? ""
+        guard !key.isEmpty else { return nil }
+        self.init(keyCode: e.keyCode, flags: e.modifierFlags, key: key)
+    }
+
+    init?(dict: [String: Any]) {
+        guard let code = dict["keyCode"] as? Int, let flags = dict["flags"] as? Int, let key = dict["key"] as? String else { return nil }
+        self.init(keyCode: UInt16(code), flags: NSEvent.ModifierFlags(rawValue: UInt(flags)), key: key)
+    }
+
+    var dict: [String: Any] { ["keyCode": Int(keyCode), "flags": Int(flags.rawValue), "key": key] }
+
+    var text: String {
+        var t = ""
+        if flags.contains(.control) { t += "⌃" }
+        if flags.contains(.option) { t += "⌥" }
+        if flags.contains(.shift) { t += "⇧" }
+        if flags.contains(.command) { t += "⌘" }
+        return t + key
+    }
+
+    var carbonFlags: UInt32 {
+        var m: UInt32 = 0
+        if flags.contains(.command) { m |= UInt32(cmdKey) }
+        if flags.contains(.option) { m |= UInt32(optionKey) }
+        if flags.contains(.control) { m |= UInt32(controlKey) }
+        if flags.contains(.shift) { m |= UInt32(shiftKey) }
+        return m
+    }
+}
+
+// Carbon's hot keys work while any app is in front and need no permission.
+enum HotKey {
+    static var pressed: (() -> Void)?
+    private static var ref: EventHotKeyRef?
+    private static var installed = false
+
+    @discardableResult
+    static func register(_ s: Shortcut?) -> Bool {
+        unregister()
+        guard let s else { return true }
+        if !installed {
+            var spec = EventTypeSpec(eventClass: OSType(kEventClassKeyboard), eventKind: UInt32(kEventHotKeyPressed))
+            InstallEventHandler(GetApplicationEventTarget(), { _, _, _ in
+                DispatchQueue.main.async { HotKey.pressed?() }
+                return noErr
+            }, 1, &spec, nil, nil)
+            installed = true
+        }
+        let id = EventHotKeyID(signature: OSType(0x5354_5348), id: 1)  // "STSH"
+        return RegisterEventHotKey(UInt32(s.keyCode), s.carbonFlags, id, GetApplicationEventTarget(), 0, &ref) == noErr
+    }
+
+    static func unregister() {
+        if let r = ref { UnregisterEventHotKey(r) }
+        ref = nil
     }
 }
 
@@ -64,6 +163,16 @@ enum Tandem {
             }
         }
         return counts
+    }
+
+    // Tandem's pick window with the shelf's files on top.
+    static func pick(shelf: Int) -> String? {
+        guard let bin = binary() else { return "Tandem.app was not found" }
+        let p = Process()
+        p.executableURL = URL(fileURLWithPath: bin)
+        p.arguments = ["--pick", "--shelf", String(shelf)]
+        do { try p.run() } catch { return error.localizedDescription }
+        return nil
     }
 
     // Puts the files on a shelf; done gets how many were new, or an error.
@@ -116,6 +225,7 @@ final class ZoneView: NSView {
     var hover: Int? { didSet { if hover != oldValue { needsDisplay = true } } }
     var flash: (shelf: Int, text: String)? { didSet { needsDisplay = true } }
     var onDrop: ((Int, [URL]) -> Void)?
+    var onClick: ((Int) -> Void)?  // set while a click on a shelf does something
 
     override init(frame: NSRect) {
         super.init(frame: frame)
@@ -123,6 +233,22 @@ final class ZoneView: NSView {
     }
 
     required init?(coder: NSCoder) { fatalError() }
+
+    override func updateTrackingAreas() {
+        super.updateTrackingAreas()
+        trackingAreas.forEach(removeTrackingArea)
+        addTrackingArea(NSTrackingArea(rect: .zero, options: [.mouseMoved, .mouseEnteredAndExited, .activeAlways, .inVisibleRect],
+                                       owner: self))
+    }
+
+    override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
+    override func mouseMoved(with e: NSEvent) { if onClick != nil { hover = tile(at: convert(e.locationInWindow, from: nil)) } }
+    override func mouseExited(with e: NSEvent) { if onClick != nil { hover = nil } }
+    override func mouseDown(with e: NSEvent) {}
+    override func mouseUp(with e: NSEvent) {
+        guard let onClick, let i = tile(at: convert(e.locationInWindow, from: nil)) else { return }
+        onClick(i + 1)
+    }
 
     private let pad: CGFloat = 14
     private let gap: CGFloat = 10
@@ -164,6 +290,8 @@ final class ZoneView: NSView {
             let caption: String
             if let f = flash, f.shelf == i + 1 {
                 caption = f.text
+            } else if hover == i, onClick != nil {
+                caption = "open in Tandem"
             } else {
                 caption = counts[i] == 0 ? "empty" : counts[i] == 1 ? "1 item" : "\(counts[i]) items"
             }
@@ -197,14 +325,23 @@ final class ZoneView: NSView {
     }
 }
 
+// Takes keys without bringing the app forward: Esc closes it.
+final class ZonePanel: NSPanel {
+    var onEscape: (() -> Void)?
+    override var canBecomeKey: Bool { true }
+    override func cancelOperation(_ sender: Any?) { onEscape?() }
+}
+
 final class Zone {
-    let panel: NSPanel
+    let panel: ZonePanel
     let view: ZoneView
     private var hideWork: DispatchWorkItem?
+    private(set) var byMouse = false  // shown by the mouse, not at the edge
 
     init() {
-        panel = NSPanel(contentRect: NSRect(x: 0, y: 0, width: zoneSize, height: zoneSize),
-                        styleMask: [.borderless, .nonactivatingPanel], backing: .buffered, defer: false)
+        let size = Prefs.zoneSize
+        panel = ZonePanel(contentRect: NSRect(x: 0, y: 0, width: size, height: size),
+                          styleMask: [.borderless, .nonactivatingPanel], backing: .buffered, defer: false)
         panel.isOpaque = false
         panel.backgroundColor = .clear
         panel.hasShadow = true
@@ -212,8 +349,9 @@ final class Zone {
         panel.hidesOnDeactivate = false
         panel.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .stationary, .ignoresCycle]
         panel.alphaValue = 0
+        panel.acceptsMouseMovedEvents = true
 
-        let blur = NSVisualEffectView(frame: NSRect(x: 0, y: 0, width: zoneSize, height: zoneSize))
+        let blur = NSVisualEffectView(frame: NSRect(x: 0, y: 0, width: size, height: size))
         blur.appearance = NSAppearance(named: .vibrantDark)  // readable over light and dark windows alike
         blur.material = .hudWindow
         blur.blendingMode = .behindWindow
@@ -221,6 +359,7 @@ final class Zone {
         blur.wantsLayer = true
         blur.layer?.cornerRadius = 24
         blur.layer?.masksToBounds = true
+        blur.autoresizingMask = [.width, .height]
         view = ZoneView(frame: blur.bounds)
         view.autoresizingMask = [.width, .height]
         blur.addSubview(view)
@@ -229,20 +368,52 @@ final class Zone {
 
     var isShown: Bool { panel.isVisible && panel.alphaValue > 0 }
 
-    func show() {
-        hideWork?.cancel()
+    private func screen() -> NSScreen? {
         let mouse = NSEvent.mouseLocation
-        let screen = NSScreen.screens.first { NSMouseInRect(mouse, $0.frame, false) } ?? NSScreen.main
-        guard let frame = screen?.visibleFrame else { return }
-        let x = Prefs.leftEdge ? frame.minX + edgeGap : frame.maxX - zoneSize - edgeGap
-        panel.setFrame(NSRect(x: x, y: frame.midY - zoneSize / 2, width: zoneSize, height: zoneSize), display: false)
+        return NSScreen.screens.first { NSMouseInRect(mouse, $0.frame, false) } ?? NSScreen.main
+    }
+
+    private func edgeFrame(on screen: NSScreen) -> NSRect {
+        let frame = screen.visibleFrame, size = Prefs.zoneSize
+        let x = Prefs.leftEdge ? frame.minX + edgeGap : frame.maxX - size - edgeGap
+        return NSRect(x: x, y: frame.midY - size / 2, width: size, height: size)
+    }
+
+    // Beside the mouse, on the side of the chosen edge if it fits: close, but
+    // not under the pointer, so nothing lands on a shelf by accident.
+    private func mouseFrame(on screen: NSScreen) -> NSRect {
+        let frame = screen.visibleFrame, size = Prefs.zoneSize, m = NSEvent.mouseLocation, gap: CGFloat = 48
+        let right = m.x + gap, left = m.x - gap - size
+        let fitsRight = right + size <= frame.maxX - edgeGap, fitsLeft = left >= frame.minX + edgeGap
+        var x = Prefs.leftEdge ? (fitsLeft ? left : right) : (fitsRight ? right : left)
+        x = min(max(x, frame.minX + edgeGap), frame.maxX - size - edgeGap)
+        let y = min(max(m.y - size / 2, frame.minY + edgeGap), frame.maxY - size - edgeGap)
+        return NSRect(x: x, y: y, width: size, height: size)
+    }
+
+    func show(byMouse: Bool, key: Bool = false) {
+        hideWork?.cancel()
+        guard let screen = screen() else { return }
+        self.byMouse = byMouse
+        panel.setFrame(byMouse ? mouseFrame(on: screen) : edgeFrame(on: screen), display: true)
         view.counts = Tandem.shelfCounts()
         view.flash = nil
         view.hover = nil
-        panel.orderFrontRegardless()
+        if key { panel.makeKeyAndOrderFront(nil) } else { panel.orderFrontRegardless() }
         NSAnimationContext.runAnimationGroup { ctx in
             ctx.duration = 0.16
             panel.animator().alphaValue = 0.94
+        }
+    }
+
+    // After a drop by the mouse: off to the edge, where it would have been.
+    func slideToEdge() {
+        guard byMouse, let screen = NSScreen.screens.first(where: { $0.frame.intersects(panel.frame) }) ?? screen() else { return }
+        byMouse = false
+        NSAnimationContext.runAnimationGroup { ctx in
+            ctx.duration = 0.32
+            ctx.timingFunction = CAMediaTimingFunction(name: .easeInEaseOut)
+            panel.animator().setFrame(edgeFrame(on: screen), display: true)
         }
     }
 
@@ -290,19 +461,194 @@ final class DragWatcher {
     }
 }
 
+// MARK: - Settings
+
+// Records a shortcut: click, then press the keys. Esc stops, ⌫ clears.
+final class ShortcutButton: NSButton {
+    var shortcut: Shortcut? { didSet { showShortcut() } }
+    var onChange: ((Shortcut?) -> Void)?
+    var onRecording: ((Bool) -> Void)?
+    private var monitor: Any?
+
+    convenience init() {
+        self.init(frame: .zero)
+        bezelStyle = .rounded
+        target = self
+        action = #selector(clicked)
+        widthAnchor.constraint(greaterThanOrEqualToConstant: 150).isActive = true
+        showShortcut()
+    }
+
+    private func showShortcut() { title = shortcut?.text ?? "Record Shortcut" }
+
+    @objc private func clicked() { monitor == nil ? start() : stop() }
+
+    private func start() {
+        title = "Type the keys…"
+        onRecording?(true)  // its own keys must reach us, not show the stash
+        monitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] e in
+            guard let self else { return e }
+            let mods = e.modifierFlags.intersection([.command, .control, .option])
+            if e.keyCode == 53 && mods.isEmpty {
+                self.stop()
+            } else if (e.keyCode == 51 || e.keyCode == 117) && mods.isEmpty {
+                self.shortcut = nil
+                self.onChange?(nil)
+                self.stop()
+            } else if mods.isEmpty && !(Shortcut.names[e.keyCode]?.hasPrefix("F") ?? false) {
+                NSSound.beep()  // a plain letter would be lost to every app
+            } else if let s = Shortcut(event: e) {
+                self.shortcut = s
+                self.onChange?(s)
+                self.stop()
+            }
+            return nil
+        }
+    }
+
+    func stop() {
+        if let m = monitor { NSEvent.removeMonitor(m) }
+        monitor = nil
+        showShortcut()
+        onRecording?(false)
+    }
+}
+
+final class SettingsWindow: NSWindowController, NSWindowDelegate {
+    var changed: (() -> Void)?
+    private let enabled = NSButton(checkboxWithTitle: "Show the stash whenever files are dragged", target: nil, action: nil)
+    private let edge = NSPopUpButton()
+    private let nearMouse = NSButton(checkboxWithTitle: "Appear by the mouse when a drag starts,\nthen slide back to the edge after the drop", target: nil, action: nil)
+    private let size = NSSegmentedControl(labels: ["Small", "Medium", "Large"], trackingMode: .selectOne, target: nil, action: nil)
+    private let shortcut = ShortcutButton()
+    private let clickOpens = NSButton(checkboxWithTitle: "Clicking a shelf opens Tandem's pick window\nwith that shelf's files on top", target: nil, action: nil)
+    private let login = NSButton(checkboxWithTitle: "Open Tandem Stash at login", target: nil, action: nil)
+    private let note = NSTextField(wrappingLabelWithString: "")
+
+    init() {
+        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 460, height: 300),
+                              styleMask: [.titled, .closable], backing: .buffered, defer: false)
+        window.title = "Tandem Stash Settings"
+        super.init(window: window)
+        window.delegate = self
+        edge.addItems(withTitles: ["Left", "Right"])
+        for c in [enabled, nearMouse, clickOpens, login] as [NSControl] + [edge, size] {
+            c.target = self
+            c.action = #selector(save)
+        }
+        shortcut.onChange = { [weak self] s in
+            Prefs.shortcut = s
+            self?.registerShortcut()
+        }
+        shortcut.onRecording = { [weak self] on in
+            if on { HotKey.unregister() } else { self?.registerShortcut() }
+        }
+        note.textColor = .secondaryLabelColor
+        note.font = .systemFont(ofSize: NSFont.smallSystemFontSize)
+        let clear = NSButton(title: "Clear", target: self, action: #selector(clearShortcut))
+        clear.bezelStyle = .rounded
+        let keys = NSStackView(views: [shortcut, clear])
+        let label = { (t: String) in NSTextField(labelWithString: t) }
+        let grid = NSGridView(views: [
+            [label("Drags:"), enabled],
+            [label("Screen edge:"), edge],
+            [NSGridCell.emptyContentView, nearMouse],
+            [label("Size:"), size],
+            [label("Shortcut:"), keys],
+            [NSGridCell.emptyContentView, note],
+            [label("Shelves:"), clickOpens],
+            [label("Login:"), login],
+        ])
+        grid.column(at: 0).xPlacement = .trailing
+        grid.rowAlignment = .firstBaseline
+        grid.rowSpacing = 12
+        grid.columnSpacing = 10
+        grid.row(at: 5).topPadding = -6
+        grid.translatesAutoresizingMaskIntoConstraints = false
+        let content = NSView()
+        content.addSubview(grid)
+        NSLayoutConstraint.activate([
+            grid.leadingAnchor.constraint(equalTo: content.leadingAnchor, constant: 24),
+            grid.trailingAnchor.constraint(equalTo: content.trailingAnchor, constant: -24),
+            grid.topAnchor.constraint(equalTo: content.topAnchor, constant: 22),
+            grid.bottomAnchor.constraint(equalTo: content.bottomAnchor, constant: -22),
+            note.widthAnchor.constraint(equalToConstant: 280),
+        ])
+        window.contentView = content
+    }
+
+    required init?(coder: NSCoder) { fatalError() }
+
+    func present() {
+        load()
+        NSApp.activate(ignoringOtherApps: true)
+        window?.center()
+        showWindow(nil)
+        window?.makeKeyAndOrderFront(nil)
+    }
+
+    private func load() {
+        enabled.state = Prefs.enabled ? .on : .off
+        edge.selectItem(at: Prefs.leftEdge ? 0 : 1)
+        nearMouse.state = Prefs.nearMouse ? .on : .off
+        size.selectedSegment = Prefs.size
+        shortcut.shortcut = Prefs.shortcut
+        clickOpens.state = Prefs.clickOpensPick ? .on : .off
+        login.state = SMAppService.mainApp.status == .enabled ? .on : .off
+        registerShortcut(quiet: true)
+    }
+
+    @objc private func save(_ sender: Any?) {
+        Prefs.enabled = enabled.state == .on
+        Prefs.leftEdge = edge.indexOfSelectedItem == 0
+        Prefs.nearMouse = nearMouse.state == .on
+        Prefs.size = size.selectedSegment
+        Prefs.clickOpensPick = clickOpens.state == .on
+        if (sender as? NSButton) === login {
+            do {
+                if login.state == .on { try SMAppService.mainApp.register() } else { try SMAppService.mainApp.unregister() }
+            } catch {
+                note.stringValue = "Open at login: \(error.localizedDescription)"
+            }
+            login.state = SMAppService.mainApp.status == .enabled ? .on : .off
+        }
+        changed?()
+    }
+
+    @objc private func clearShortcut() {
+        shortcut.stop()
+        shortcut.shortcut = nil
+        Prefs.shortcut = nil
+        registerShortcut()
+    }
+
+    private func registerShortcut(quiet: Bool = false) {
+        let s = Prefs.shortcut
+        if HotKey.register(s) {
+            note.stringValue = s == nil ? "Set keys to show the stash from any app."
+                : "\(s!.text) shows the stash; press it again or Esc to close it."
+        } else {
+            note.stringValue = "\(s!.text) is taken by another app: choose other keys."
+        }
+        if !quiet { changed?() }
+    }
+
+    func windowWillClose(_ notification: Notification) { shortcut.stop() }
+}
+
 // MARK: - App
 
 final class AppDelegate: NSObject, NSApplicationDelegate {
     private var item: NSStatusItem!
-    private let zone = Zone()
+    private var zone = Zone()
     private let watcher = DragWatcher()
     private var poll: Timer?
     private var dropped = false
+    private var pinned = false  // shown by the shortcut: stays until closed
+    private var settings: SettingsWindow?
     private var statusLine = NSMenuItem(title: "", action: nil, keyEquivalent: "")
-    private let enabledItem = NSMenuItem(title: "Stash On", action: #selector(toggleEnabled), keyEquivalent: "")
-    private let leftItem = NSMenuItem(title: "Left Edge", action: #selector(setLeft), keyEquivalent: "")
-    private let rightItem = NSMenuItem(title: "Right Edge", action: #selector(setRight), keyEquivalent: "")
-    private let loginItem = NSMenuItem(title: "Open at Login", action: #selector(toggleLogin), keyEquivalent: "")
+    private let enabledItem = NSMenuItem(title: "Show While Dragging", action: #selector(toggleEnabled), keyEquivalent: "")
+    private let showItem = NSMenuItem(title: "Show Stash", action: #selector(toggleShown), keyEquivalent: "")
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         item = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
@@ -311,39 +657,56 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         statusLine.isEnabled = false
         menu.addItem(statusLine)
         menu.addItem(.separator())
-        for i in [enabledItem, leftItem, rightItem] { i.target = self; menu.addItem(i) }
+        for i in [enabledItem, showItem] { i.target = self; menu.addItem(i) }
         menu.addItem(.separator())
-        let preview = NSMenuItem(title: "Show Stash", action: #selector(showPreview), keyEquivalent: "")
-        preview.target = self
-        menu.addItem(preview)
-        loginItem.target = self
-        menu.addItem(loginItem)
-        menu.addItem(.separator())
+        let prefs = NSMenuItem(title: "Settings…", action: #selector(openSettings), keyEquivalent: ",")
+        prefs.target = self
+        menu.addItem(prefs)
         menu.addItem(NSMenuItem(title: "Quit Tandem Stash", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q"))
         item.menu = menu
-        refreshMenu()
         if let bin = Tandem.binary() {
             setStatus(Tandem.canShelve(bin) ? "Drag files anywhere to shelve them" : "Tandem is too old: update it for --shelve")
         } else {
             setStatus("Tandem.app not found")
         }
 
-        zone.view.onDrop = { [weak self] shelf, urls in self?.drop(urls, on: shelf) }
+        setUpZone()
+        HotKey.pressed = { [weak self] in self?.toggleShown() }
+        HotKey.register(Prefs.shortcut)
         watcher.onFileDrag = { [weak self] in self?.dragStarted() }
         watcher.start()
+        refreshMenu()
+    }
+
+    // tandem-stash://settings (Tandem's "Stash: settings") and tandem-stash://show.
+    func application(_ application: NSApplication, open urls: [URL]) {
+        for url in urls where url.scheme == "tandem-stash" {
+            switch url.host {
+            case "settings": openSettings()
+            case "show": toggleShown()
+            default: break
+            }
+        }
+    }
+
+    private func setUpZone() {
+        zone.view.onDrop = { [weak self] shelf, urls in self?.drop(urls, on: shelf) }
+        zone.panel.onEscape = { [weak self] in self?.close() }
     }
 
     private func dragStarted() {
         guard Prefs.enabled, !zone.isShown else { return }
         dropped = false
-        zone.show()
+        pinned = false
+        zone.view.onClick = nil
+        zone.show(byMouse: Prefs.nearMouse)
         // The drag is over once the button is up: then the zone goes.
         poll?.invalidate()
         poll = Timer.scheduledTimer(withTimeInterval: 0.1, repeats: true) { [weak self] t in
             guard let self else { return t.invalidate() }
             if NSEvent.pressedMouseButtons & 1 == 0 {
                 t.invalidate()
-                if !self.dropped { self.zone.hide() }
+                if !self.dropped && !self.pinned { self.zone.hide() }
             }
         }
     }
@@ -363,37 +726,67 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 self.zone.view.flash = (shelf, "failed")
                 self.setStatus("Shelving failed: \(error.localizedDescription)")
             }
-            self.zone.hide(after: 0.7)
+            if self.pinned {
+                DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) { [weak self] in
+                    if self?.pinned == true { self?.zone.view.flash = nil }
+                }
+            } else if self.zone.byMouse {
+                self.zone.slideToEdge()
+                self.zone.hide(after: 1.2)
+            } else {
+                self.zone.hide(after: 0.7)
+            }
         }
+    }
+
+    // The shortcut: show the stash and keep it, to drop onto or click a shelf.
+    @objc private func toggleShown() {
+        if pinned || zone.isShown {
+            close()
+            return
+        }
+        pinned = true
+        zone.view.onClick = Prefs.clickOpensPick ? { [weak self] shelf in self?.openPick(shelf) } : nil
+        zone.show(byMouse: Prefs.nearMouse, key: true)
+        refreshMenu()
+    }
+
+    private func close() {
+        pinned = false
+        zone.view.onClick = nil
+        zone.hide()
+        refreshMenu()
+    }
+
+    private func openPick(_ shelf: Int) {
+        close()
+        if let problem = Tandem.pick(shelf: shelf) { setStatus("Pick window: \(problem)") }
     }
 
     private func setStatus(_ text: String) { statusLine.title = text }
 
     private func refreshMenu() {
         enabledItem.state = Prefs.enabled ? .on : .off
-        leftItem.state = Prefs.leftEdge ? .on : .off
-        rightItem.state = Prefs.leftEdge ? .off : .on
-        loginItem.state = SMAppService.mainApp.status == .enabled ? .on : .off
+        showItem.title = pinned ? "Hide Stash" : "Show Stash"
+        if let s = Prefs.shortcut { showItem.title += "  " + s.text }
     }
 
     @objc private func toggleEnabled() { Prefs.enabled.toggle(); refreshMenu() }
-    @objc private func setLeft() { Prefs.leftEdge = true; refreshMenu() }
-    @objc private func setRight() { Prefs.leftEdge = false; refreshMenu() }
 
-    @objc private func showPreview() {
-        zone.show()
-        zone.hide(after: 2.5)
+    @objc private func openSettings() {
+        if settings == nil {
+            settings = SettingsWindow()
+            settings?.changed = { [weak self] in self?.settingsChanged() }
+        }
+        settings?.present()
     }
 
-    @objc private func toggleLogin() {
-        do {
-            if SMAppService.mainApp.status == .enabled {
-                try SMAppService.mainApp.unregister()
-            } else {
-                try SMAppService.mainApp.register()
-            }
-        } catch {
-            setStatus("Open at Login: \(error.localizedDescription)")
+    private func settingsChanged() {
+        // A new size needs a new panel.
+        if zone.panel.frame.width != Prefs.zoneSize && !zone.isShown {
+            zone.panel.orderOut(nil)
+            zone = Zone()
+            setUpZone()
         }
         refreshMenu()
     }

@@ -4,6 +4,8 @@
   "description": "macOS: while files are dragged anywhere, a stash at the screen edge puts them on shelves 1–4",
   "actions": [
     {"title": "Stash: start", "id": "start", "run": ["./start.sh"], "on": "folder", "local": false},
-    {"title": "Stash: stop", "id": "stop", "run": ["./stop.sh"], "on": "folder", "local": false}
+    {"title": "Stash: stop", "id": "stop", "run": ["./stop.sh"], "on": "folder", "local": false},
+    {"title": "Stash: show or hide", "id": "show", "run": ["./show.sh"], "on": "folder", "local": false},
+    {"title": "Stash: settings", "id": "settings", "run": ["./settings.sh"], "on": "folder", "local": false}
   ]
 }
