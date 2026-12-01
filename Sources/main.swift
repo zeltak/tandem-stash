@@ -514,6 +514,23 @@ final class ShortcutButton: NSButton {
     }
 }
 
+// An accessory app has no menu bar, so ⌘W, ⌘Q and Esc reach nothing unless
+// the window takes them: all three close it (Quit is in the status menu).
+final class ClosingWindow: NSWindow {
+    override func cancelOperation(_ sender: Any?) { close() }
+    override func performKeyEquivalent(with e: NSEvent) -> Bool {
+        let mods = e.modifierFlags.intersection([.command, .control, .option, .shift])
+        // ⌃⌥⌘Q too: a Keyboard Maestro macro here turns ⌘Q into that.
+        let quit: Set<NSEvent.ModifierFlags.RawValue> = [NSEvent.ModifierFlags.command.rawValue,
+                                                          NSEvent.ModifierFlags([.command, .option, .control]).rawValue]
+        if e.keyCode == 13 && mods == .command || e.keyCode == 12 && quit.contains(mods.rawValue) {
+            close()
+            return true
+        }
+        return super.performKeyEquivalent(with: e)
+    }
+}
+
 final class SettingsWindow: NSWindowController, NSWindowDelegate {
     var changed: (() -> Void)?
     private let enabled = NSButton(checkboxWithTitle: "Show the stash whenever files are dragged", target: nil, action: nil)
@@ -526,9 +543,10 @@ final class SettingsWindow: NSWindowController, NSWindowDelegate {
     private let note = NSTextField(wrappingLabelWithString: "")
 
     init() {
-        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 460, height: 300),
+        let window = ClosingWindow(contentRect: NSRect(x: 0, y: 0, width: 460, height: 300),
                               styleMask: [.titled, .closable], backing: .buffered, defer: false)
         window.title = "Tandem Stash Settings"
+        window.isReleasedWhenClosed = false
         super.init(window: window)
         window.delegate = self
         edge.addItems(withTitles: ["Left", "Right"])
