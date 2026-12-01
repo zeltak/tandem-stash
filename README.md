@@ -1,4 +1,4 @@
-# Tandem Drop Zone
+# Tandem Stash
 
 A macOS menu bar helper for [Tandem](https://github.com/carnager/tandem-fm):
 while files are dragged anywhere (Tandem, Finder, Mail, a browser), a
@@ -10,9 +10,9 @@ Like Yoink and Dropover, it notices drags by watching mouse drags and the
 drag pasteboard, which needs no special permission.
 
 - `./install.sh` builds the app and installs it, with its Tandem plugin
-  (start/stop commands), into `~/Library/Application Support/tandem-fm/plugins/dropzone`.
+  (start/stop commands), into `~/Library/Application Support/tandem-fm/plugins/stash`.
 - The menu bar icon: on/off, left or right edge, a preview, Open at Login.
 - Needs a Tandem with `tandem-fm --shelve`.
 - For testing, `TANDEM_CONFIG_DIR` points it (and the Tandem it runs) at
-  another settings folder, and `defaults write org.zeltak.tandem-dropzone
+  another settings folder, and `defaults write org.zeltak.tandem-stash
   tandemBinary /path/to/tandem-fm` at another Tandem.

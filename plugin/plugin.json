@@ -1,9 +1,9 @@
 {
   "tandem": 1,
-  "name": "Drop Zone",
-  "description": "macOS: while files are dragged anywhere, a drop zone at the screen edge puts them on shelves 1–4",
+  "name": "Stash",
+  "description": "macOS: while files are dragged anywhere, a stash at the screen edge puts them on shelves 1–4",
   "actions": [
-    {"title": "Drop zone: start", "id": "start", "run": ["./start.sh"], "on": "folder", "local": false},
-    {"title": "Drop zone: stop", "id": "stop", "run": ["./stop.sh"], "on": "folder", "local": false}
+    {"title": "Stash: start", "id": "start", "run": ["./start.sh"], "on": "folder", "local": false},
+    {"title": "Stash: stop", "id": "stop", "run": ["./stop.sh"], "on": "folder", "local": false}
   ]
 }

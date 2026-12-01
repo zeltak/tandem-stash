@@ -1,7 +1,7 @@
 import AppKit
 import ServiceManagement
 
-// Tandem Drop Zone: while files are dragged anywhere on the Mac (Tandem,
+// Tandem Stash: while files are dragged anywhere on the Mac (Tandem,
 // Finder, Mail, a browser), a translucent square at the edge of the screen
 // takes them onto Tandem's shelves 1–4, through `tandem-fm --shelve`.
 
@@ -69,12 +69,12 @@ enum Tandem {
     // Puts the files on a shelf; done gets how many were new, or an error.
     static func shelve(_ paths: [String], on shelf: Int, done: @escaping (Result<Int, Error>) -> Void) {
         guard let bin = binary() else {
-            done(.failure(NSError(domain: "dropzone", code: 1,
+            done(.failure(NSError(domain: "stash", code: 1,
                                   userInfo: [NSLocalizedDescriptionKey: "Tandem.app was not found"])))
             return
         }
         guard canShelve(bin) else {
-            done(.failure(NSError(domain: "dropzone", code: 1,
+            done(.failure(NSError(domain: "stash", code: 1,
                                   userInfo: [NSLocalizedDescriptionKey: "this Tandem is too old for tandem-fm --shelve"])))
             return
         }
@@ -101,7 +101,7 @@ enum Tandem {
                 if p.terminationStatus == 0 {
                     done(.success(added))
                 } else {
-                    done(.failure(NSError(domain: "dropzone", code: Int(p.terminationStatus),
+                    done(.failure(NSError(domain: "stash", code: Int(p.terminationStatus),
                                           userInfo: [NSLocalizedDescriptionKey: problem.trimmingCharacters(in: .whitespacesAndNewlines)])))
                 }
             }
@@ -299,27 +299,27 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private var poll: Timer?
     private var dropped = false
     private var statusLine = NSMenuItem(title: "", action: nil, keyEquivalent: "")
-    private let enabledItem = NSMenuItem(title: "Drop Zone On", action: #selector(toggleEnabled), keyEquivalent: "")
+    private let enabledItem = NSMenuItem(title: "Stash On", action: #selector(toggleEnabled), keyEquivalent: "")
     private let leftItem = NSMenuItem(title: "Left Edge", action: #selector(setLeft), keyEquivalent: "")
     private let rightItem = NSMenuItem(title: "Right Edge", action: #selector(setRight), keyEquivalent: "")
     private let loginItem = NSMenuItem(title: "Open at Login", action: #selector(toggleLogin), keyEquivalent: "")
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         item = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
-        item.button?.image = NSImage(systemSymbolName: "tray.and.arrow.down", accessibilityDescription: "Tandem Drop Zone")
+        item.button?.image = NSImage(systemSymbolName: "tray.and.arrow.down", accessibilityDescription: "Tandem Stash")
         let menu = NSMenu()
         statusLine.isEnabled = false
         menu.addItem(statusLine)
         menu.addItem(.separator())
         for i in [enabledItem, leftItem, rightItem] { i.target = self; menu.addItem(i) }
         menu.addItem(.separator())
-        let preview = NSMenuItem(title: "Show Drop Zone", action: #selector(showPreview), keyEquivalent: "")
+        let preview = NSMenuItem(title: "Show Stash", action: #selector(showPreview), keyEquivalent: "")
         preview.target = self
         menu.addItem(preview)
         loginItem.target = self
         menu.addItem(loginItem)
         menu.addItem(.separator())
-        menu.addItem(NSMenuItem(title: "Quit Tandem Drop Zone", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q"))
+        menu.addItem(NSMenuItem(title: "Quit Tandem Stash", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q"))
         item.menu = menu
         refreshMenu()
         if let bin = Tandem.binary() {
