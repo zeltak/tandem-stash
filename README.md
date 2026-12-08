@@ -22,10 +22,13 @@ drag pasteboard, which needs no special permission.
   - clicking a shelf there opens `tandem-fm --pick --shelf N`: the pick
     window with that shelf's files on top;
   - Open at login.
+- "Stash: clear all shelves" and "Stash: clear shelf 1" to "4" take the
+  files off the shelves again (the files stay), with
+  `tandem-fm --clear-shelves`.
 - `open tandem-stash://show` and `open tandem-stash://settings` do the same
   from scripts.
 - Needs a Tandem with `tandem-fm --shelve` (and `--pick --shelf` for
-  clicking a shelf).
+  clicking a shelf, `--clear-shelves` for clearing).
 - For testing, `TANDEM_CONFIG_DIR` points it (and the Tandem it runs) at
   another settings folder, and `defaults write org.zeltak.tandem-stash
   tandemBinary /path/to/tandem-fm` at another Tandem.
