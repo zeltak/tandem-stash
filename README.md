@@ -21,6 +21,12 @@ Its tiles, two by three:
   (folders as a zip) and the links go on the clipboard. The API key is read
   from `XINU_APIKEY` in `~/.config/secrets.env`.
 
+Not only files: text, web links and pictures dragged from any app, and the
+files apps hand over while dragging (Mail, Photos, Drafts, a music app),
+work too. They become files in `~/Downloads/Stash/<date>/` (text as `.txt`,
+a link as `.webloc`, a picture as `.png`) and then go wherever they were
+dropped. Settings can limit it to files again.
+
 Like Yoink and Dropover, it notices drags by watching mouse drags and the
 drag pasteboard, which needs no special permission.
 

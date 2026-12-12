@@ -33,6 +33,12 @@ enum Prefs {
     static var zoneSize: CGFloat { zoneSizes[size] }
     static var zoneHeight: CGFloat { zoneSize * 1.5 }  // three rows of two
     // A click on a shelf opens Tandem's pick window with its files on top.
+    // Not only files: text, links, images and files that apps promise
+    // (Mail, Photos, Drafts…), saved as files in Dropped.folder on the drop.
+    static var anyDrag: Bool {
+        get { UserDefaults.standard.object(forKey: "anyDrag") as? Bool ?? true }
+        set { UserDefaults.standard.set(newValue, forKey: "anyDrag") }
+    }
     static var clickOpensPick: Bool {
         get { UserDefaults.standard.object(forKey: "clickOpensPick") as? Bool ?? true }
         set { UserDefaults.standard.set(newValue, forKey: "clickOpensPick") }
@@ -443,6 +449,100 @@ enum Paste {
     }
 }
 
+// MARK: - Drops that aren't files
+
+// What a drag carries besides files becomes a file in ~/Downloads/Stash, so
+// a shelf, AirDrop and the paste site can take it like any other: text as a
+// .txt, a web link as a .webloc, a picture as a .png, a promised file as
+// itself (written there by the app it comes from).
+enum Dropped {
+    static var folder: URL {
+        let day = DateFormatter()
+        day.dateFormat = "yyyy-MM-dd"
+        return FileManager.default.homeDirectoryForCurrentUser
+            .appendingPathComponent("Downloads/Stash/" + day.string(from: Date()))
+    }
+
+    static let promiseTypes = NSFilePromiseReceiver.readableDraggedTypes.map { NSPasteboard.PasteboardType($0) }
+    static let types: [NSPasteboard.PasteboardType] =
+        [.fileURL, .URL, .string, .png, .tiff, .rtf] + promiseTypes
+
+    // Whether the stash should come up for what's on the drag pasteboard.
+    static func wanted(_ types: [NSPasteboard.PasteboardType]) -> Bool {
+        if types.contains(.fileURL) || types.contains(NSPasteboard.PasteboardType("NSFilenamesPboardType")) { return true }
+        guard Prefs.anyDrag else { return false }
+        return types.contains { Dropped.types.contains($0) }
+    }
+
+    // A file name from some text: its first words, without what file names
+    // can't hold; "name 2.txt" when "name.txt" is taken.
+    static func freeURL(_ base: String, _ ext: String, in dir: URL) -> URL {
+        var name = base.components(separatedBy: .newlines).first(where: { !$0.trimmingCharacters(in: .whitespaces).isEmpty }) ?? ""
+        name = name.replacingOccurrences(of: "/", with: "-").replacingOccurrences(of: ":", with: "-")
+            .trimmingCharacters(in: .whitespaces)
+        if name.count > 50 { name = String(name.prefix(50)).trimmingCharacters(in: .whitespaces) + "…" }
+        if name.isEmpty || name.hasPrefix(".") { name = "Dropped " + name }
+        var url = dir.appendingPathComponent(name).appendingPathExtension(ext)
+        var n = 2
+        while FileManager.default.fileExists(atPath: url.path) {
+            url = dir.appendingPathComponent("\(name) \(n)").appendingPathExtension(ext)
+            n += 1
+        }
+        return url
+    }
+
+    // The files a drop stands for; done runs on the main queue, maybe later
+    // (promised files are written by their app). Empty: nothing usable.
+    static func files(from pb: NSPasteboard, done: @escaping ([URL]) -> Void) {
+        let files = pb.readObjects(forClasses: [NSURL.self], options: [.urlReadingFileURLsOnly: true]) as? [URL] ?? []
+        if !files.isEmpty { return done(files) }
+        guard Prefs.anyDrag else { return done([]) }
+        let dir = folder
+        try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+
+        if let promises = pb.readObjects(forClasses: [NSFilePromiseReceiver.self]) as? [NSFilePromiseReceiver],
+           !promises.isEmpty {
+            let group = DispatchGroup()
+            var got: [URL] = []
+            let lock = NSLock()
+            let queue = OperationQueue()
+            for promise in promises {
+                group.enter()
+                var left = max(promise.fileNames.count, 1)
+                promise.receivePromisedFiles(atDestination: dir, options: [:], operationQueue: queue) { url, error in
+                    lock.lock()
+                    if error == nil { got.append(url) }
+                    left -= 1
+                    let last = left == 0
+                    lock.unlock()
+                    if last { group.leave() }
+                }
+            }
+            group.notify(queue: .main) { done(got) }
+            return
+        }
+        var out: [URL] = []
+        if let image = NSImage(pasteboard: pb), pb.availableType(from: [.png, .tiff]) != nil,
+           let tiff = image.tiffRepresentation, let rep = NSBitmapImageRep(data: tiff),
+           let png = rep.representation(using: .png, properties: [:]) {
+            let url = freeURL("Picture", "png", in: dir)
+            if (try? png.write(to: url)) != nil { out.append(url) }
+        } else if let links = pb.readObjects(forClasses: [NSURL.self]) as? [URL], !links.isEmpty {
+            for link in links where !link.isFileURL {
+                let title = pb.string(forType: NSPasteboard.PasteboardType("public.url-name"))
+                    ?? (link.host ?? "Link") + link.path
+                let url = freeURL(title, "webloc", in: dir)
+                let plist = try? PropertyListSerialization.data(fromPropertyList: ["URL": link.absoluteString], format: .xml, options: 0)
+                if (try? plist?.write(to: url)) != nil { out.append(url) }
+            }
+        } else if let text = pb.string(forType: .string), !text.isEmpty {
+            let url = freeURL(text, "txt", in: dir)
+            if (try? text.write(to: url, atomically: true, encoding: .utf8)) != nil { out.append(url) }
+        }
+        done(out)
+    }
+}
+
 // MARK: - The zone
 
 final class ZoneView: NSView {
@@ -456,7 +556,7 @@ final class ZoneView: NSView {
 
     override init(frame: NSRect) {
         super.init(frame: frame)
-        registerForDraggedTypes([.fileURL])
+        registerForDraggedTypes(Dropped.types)
     }
 
     required init?(coder: NSCoder) { fatalError() }
@@ -550,11 +650,10 @@ final class ZoneView: NSView {
 
     override func performDragOperation(_ sender: NSDraggingInfo) -> Bool {
         guard let i = tile(at: convert(sender.draggingLocation, from: nil)) else { return false }
-        let urls = sender.draggingPasteboard.readObjects(forClasses: [NSURL.self],
-                                                          options: [.urlReadingFileURLsOnly: true]) as? [URL] ?? []
         hover = nil
-        guard !urls.isEmpty else { return false }
-        onDrop?(i + 1, urls)
+        Dropped.files(from: sender.draggingPasteboard) { [weak self] urls in
+            if !urls.isEmpty { self?.onDrop?(i + 1, urls) }
+        }
         return true
     }
 }
@@ -702,8 +801,7 @@ final class DragWatcher {
         let pb = NSPasteboard(name: .drag)
         guard pb.changeCount != seen else { return }
         seen = pb.changeCount
-        let types = pb.types ?? []
-        if types.contains(.fileURL) || types.contains(NSPasteboard.PasteboardType("NSFilenamesPboardType")) {
+        if Dropped.wanted(pb.types ?? []) {
             onFileDrag?()
         }
     }
@@ -782,6 +880,7 @@ final class ClosingWindow: NSWindow {
 final class SettingsWindow: NSWindowController, NSWindowDelegate {
     var changed: (() -> Void)?
     private let enabled = NSButton(checkboxWithTitle: "Show the stash whenever files are dragged", target: nil, action: nil)
+    private let anyDrag = NSButton(checkboxWithTitle: "Also for text, links and pictures from any app\n(saved as files in ~/Downloads/Stash)", target: nil, action: nil)
     private let edge = NSPopUpButton()
     private let nearMouse = NSButton(checkboxWithTitle: "Appear by the mouse when a drag starts,\nthen slide back to the edge after the drop", target: nil, action: nil)
     private let size = NSSegmentedControl(labels: ["Small", "Medium", "Large"], trackingMode: .selectOne, target: nil, action: nil)
@@ -798,7 +897,7 @@ final class SettingsWindow: NSWindowController, NSWindowDelegate {
         super.init(window: window)
         window.delegate = self
         edge.addItems(withTitles: ["Left", "Right"])
-        for c in [enabled, nearMouse, clickOpens, login] as [NSControl] + [edge, size] {
+        for c in [enabled, anyDrag, nearMouse, clickOpens, login] as [NSControl] + [edge, size] {
             c.target = self
             c.action = #selector(save)
         }
@@ -817,6 +916,7 @@ final class SettingsWindow: NSWindowController, NSWindowDelegate {
         let label = { (t: String) in NSTextField(labelWithString: t) }
         let grid = NSGridView(views: [
             [label("Drags:"), enabled],
+            [NSGridCell.emptyContentView, anyDrag],
             [label("Screen edge:"), edge],
             [NSGridCell.emptyContentView, nearMouse],
             [label("Size:"), size],
@@ -829,7 +929,7 @@ final class SettingsWindow: NSWindowController, NSWindowDelegate {
         grid.rowAlignment = .firstBaseline
         grid.rowSpacing = 12
         grid.columnSpacing = 10
-        grid.row(at: 5).topPadding = -6
+        grid.row(at: 6).topPadding = -6
         grid.translatesAutoresizingMaskIntoConstraints = false
         let content = NSView()
         content.addSubview(grid)
@@ -860,6 +960,7 @@ final class SettingsWindow: NSWindowController, NSWindowDelegate {
         size.selectedSegment = Prefs.size
         shortcut.shortcut = Prefs.shortcut
         clickOpens.state = Prefs.clickOpensPick ? .on : .off
+        anyDrag.state = Prefs.anyDrag ? .on : .off
         login.state = SMAppService.mainApp.status == .enabled ? .on : .off
         registerShortcut(quiet: true)
     }
@@ -870,6 +971,7 @@ final class SettingsWindow: NSWindowController, NSWindowDelegate {
         Prefs.nearMouse = nearMouse.state == .on
         Prefs.size = size.selectedSegment
         Prefs.clickOpensPick = clickOpens.state == .on
+        Prefs.anyDrag = anyDrag.state == .on
         if (sender as? NSButton) === login {
             do {
                 if login.state == .on { try SMAppService.mainApp.register() } else { try SMAppService.mainApp.unregister() }
