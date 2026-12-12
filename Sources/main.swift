@@ -1055,6 +1055,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     //   tandem-stash://open      show it; nothing when it's up already
     //   tandem-stash://hide      hide it; nothing when it's hidden
     //   tandem-stash://settings  the settings window
+    //   tandem-stash://airdrop?path=/a&path=/b  the AirDrop sheet with these files
     func application(_ application: NSApplication, open urls: [URL]) {
         for url in urls where url.scheme == "tandem-stash" {
             let shown = pinned || zone.isShown
@@ -1063,6 +1064,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             case "toggle", "show": toggleShown()
             case "open": if !shown { toggleShown() }
             case "hide", "close": if shown { close() }
+            case "airdrop":
+                let paths = URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems?
+                    .filter { $0.name == "path" }.compactMap(\.value) ?? []
+                let files = paths.map { URL(fileURLWithPath: $0) }
+                    .filter { FileManager.default.fileExists(atPath: $0.path) }
+                if !files.isEmpty { shareWithAirDrop(files) } else { NSSound.beep() }
             default: NSSound.beep()
             }
         }
@@ -1173,13 +1180,22 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     // Dropped on 5: macOS's AirDrop sheet with these files, devices to pick.
     private func airDrop(_ urls: [URL]) {
-        guard let service = NSSharingService(named: .sendViaAirDrop), service.canPerform(withItems: urls) else {
+        if shareWithAirDrop(urls) {
+            finish(airDropTile, "AirDrop…", status: "AirDrop: \(urls.count) item(s)")
+        } else {
             finish(airDropTile, "no AirDrop", status: "AirDrop is not available")
-            return
         }
-        finish(airDropTile, "AirDrop…", status: "AirDrop: \(urls.count) item(s)")
+    }
+
+    // Also for tandem-stash://airdrop (Tandem's "Send with AirDrop").
+    @discardableResult
+    private func shareWithAirDrop(_ urls: [URL]) -> Bool {
+        guard let service = NSSharingService(named: .sendViaAirDrop), service.canPerform(withItems: urls) else {
+            return false
+        }
         NSApp.activate(ignoringOtherApps: true)  // the sheet needs us in front
         service.perform(withItems: urls)
+        return true
     }
 
     // Dropped on 6: uploaded to paste.xinu.at, the links on the clipboard.
