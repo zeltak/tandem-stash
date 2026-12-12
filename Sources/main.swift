@@ -220,39 +220,63 @@ enum Tandem {
 
 // MARK: - Colours
 
-// Tandem's own theme, so the stash looks like the app it feeds: the theme
-// named in tandem-fm.toml, read from Tandem's themes folder. Shipped themes
-// aren't in that folder; then Tidepool Dark's colours are used.
+// Tandem's theme, chosen the way Tandem chooses it, so the stash always
+// looks like the app it feeds: [view] theme in tandem-fm.toml, or with
+// "system" themeDark / themeLight by the Mac's appearance. A theme file of
+// your own wins over a shipped one of the same name; the shipped ones are
+// copied into this app when it's built (Resources/themes).
 struct Palette {
-    var base = NSColor(hex: "#223645")!
-    var tile = NSColor(hex: "#2B4356")!
-    var edge = NSColor(hex: "#4A687B")!
-    var text = NSColor(hex: "#F7F3F9")!
-    var dim = NSColor(hex: "#B3C1CD")!
-    var accent = NSColor(hex: "#5BD0D6")!
-    var accentText = NSColor(hex: "#11232D")!
+    var base, tile, edge, text, dim, accent, accentText: NSColor
+
+    static let tandemDark = Palette(base: NSColor(hex: "#1F2126")!, tile: NSColor(hex: "#1A1C20")!,
+                                    edge: NSColor(hex: "#4A4F5A")!, text: NSColor(hex: "#E4E6EA")!,
+                                    dim: NSColor(hex: "#8A909A")!, accent: NSColor(hex: "#6C9CFF")!,
+                                    accentText: NSColor(hex: "#1A1C20")!)
+    static let tandemLight = Palette(base: NSColor(hex: "#FFFFFF")!, tile: NSColor(hex: "#EEF0F3")!,
+                                     edge: NSColor(hex: "#A9AFB9")!, text: NSColor(hex: "#1D2127")!,
+                                     dim: NSColor(hex: "#6B7280")!, accent: NSColor(hex: "#2F6FED")!,
+                                     accentText: NSColor(hex: "#FFFFFF")!)
 
     static func current() -> Palette {
-        var p = Palette()
         let home = FileManager.default.homeDirectoryForCurrentUser
         let toml = home.appendingPathComponent("Library/Preferences/tandem-fm/tandem-fm.toml")
-        guard let settings = try? String(contentsOf: toml, encoding: .utf8),
-              let line = settings.split(separator: "\n").first(where: {
-                  $0.trimmingCharacters(in: .whitespaces).hasPrefix("theme =") }),
-              let name = line.split(separator: "\"").dropFirst().first else { return p }
-        let file = home.appendingPathComponent("Library/Application Support/tandem-fm/themes/\(name).json")
-        guard let data = try? Data(contentsOf: file),
-              let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
-              let c = json["colors"] as? [String: String] else { return p }
-        func pick(_ keys: String...) -> NSColor? { keys.lazy.compactMap { c[$0].flatMap(NSColor.init(hex:)) }.first }
-        p.base = pick("base") ?? p.base
-        p.tile = pick("window", "header") ?? p.tile
-        p.edge = pick("control", "border") ?? p.edge
-        p.text = pick("text") ?? p.text
-        p.dim = pick("dimText") ?? p.dim
-        p.accent = pick("accent") ?? p.accent
-        p.accentText = pick("activeRowText", "accentText") ?? p.accentText
-        return p
+        let settings = (try? String(contentsOf: toml, encoding: .utf8)) ?? ""
+        func value(_ key: String) -> String? {
+            for line in settings.split(separator: "\n") {
+                let t = line.trimmingCharacters(in: .whitespaces)
+                guard t.hasPrefix(key + " =") || t.hasPrefix(key + "=") else { continue }
+                return t.split(separator: "\"").dropFirst().first.map(String.init)
+            }
+            return nil
+        }
+        let darkMac = NSApp.effectiveAppearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
+        var id = value("theme") ?? "system"
+        if id == "dark" || id == "light" { id = "tandem-" + id }  // older settings
+        if id.isEmpty || id == "system" {
+            id = darkMac ? value("themeDark") ?? "tandem-dark" : value("themeLight") ?? "tandem-light"
+        }
+        if id == "tandem-dark" { return tandemDark }
+        if id == "tandem-light" { return tandemLight }
+        let candidates = [
+            home.appendingPathComponent("Library/Application Support/tandem-fm/themes/\(id).json"),
+            Bundle.main.resourceURL?.appendingPathComponent("themes/\(id).json"),
+        ].compactMap { $0 }
+        for file in candidates {
+            guard let data = try? Data(contentsOf: file),
+                  let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else { continue }
+            let c = json["colors"] as? [String: String] ?? [:]
+            var p = (json["dark"] as? Bool ?? true) ? tandemDark : tandemLight
+            func pick(_ keys: String...) -> NSColor? { keys.lazy.compactMap { c[$0].flatMap(NSColor.init(hex:)) }.first }
+            p.base = pick("base") ?? p.base
+            p.tile = pick("window", "header") ?? p.tile
+            p.edge = pick("control", "border") ?? p.edge
+            p.text = pick("text") ?? p.text
+            p.dim = pick("dimText") ?? p.dim
+            p.accent = pick("accent") ?? p.accent
+            p.accentText = pick("activeRowText", "accentText") ?? p.accentText
+            return p
+        }
+        return darkMac ? tandemDark : tandemLight  // missing or broken file, as Tandem does
     }
 }
 
@@ -275,7 +299,7 @@ final class ZoneView: NSView {
     var counts = [Int](repeating: 0, count: shelfCount) { didSet { needsDisplay = true } }
     var hover: Int? { didSet { if hover != oldValue { needsDisplay = true } } }
     var flash: (shelf: Int, text: String)? { didSet { needsDisplay = true } }
-    var palette = Palette() { didSet { needsDisplay = true } }
+    var palette = Palette.tandemDark { didSet { needsDisplay = true } }
     var onDrop: ((Int, [URL]) -> Void)?
     var onClick: ((Int) -> Void)?  // set while a click on a shelf does something
 
