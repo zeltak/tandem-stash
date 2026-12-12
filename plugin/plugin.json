@@ -4,14 +4,55 @@
   "description": "macOS: while files are dragged anywhere, a stash at the screen edge puts them on shelves 1–4",
   "settings": "settings",
   "actions": [
-    {"title": "Stash: start", "id": "start", "run": ["./start.sh"], "on": "folder", "local": false},
-    {"title": "Stash: stop", "id": "stop", "run": ["./stop.sh"], "on": "folder", "local": false},
-    {"title": "Stash: show or hide", "id": "show", "run": ["./show.sh"], "on": "folder", "local": false},
-    {"title": "Stash: settings", "id": "settings", "run": ["./settings.sh"], "on": "folder", "local": false},
-    {"title": "Stash: clear all shelves", "id": "clear", "run": ["./clear.sh"], "on": "folder", "local": false},
-    {"title": "Stash: clear shelf 1", "id": "clear1", "run": ["./clear.sh", "1"], "on": "folder", "local": false},
-    {"title": "Stash: clear shelf 2", "id": "clear2", "run": ["./clear.sh", "2"], "on": "folder", "local": false},
-    {"title": "Stash: clear shelf 3", "id": "clear3", "run": ["./clear.sh", "3"], "on": "folder", "local": false},
-    {"title": "Stash: clear shelf 4", "id": "clear4", "run": ["./clear.sh", "4"], "on": "folder", "local": false}
+    {
+      "title": "Stash: start",
+      "id": "start",
+      "run": [
+        "./start.sh"
+      ],
+      "on": "folder",
+      "local": false
+    },
+    {
+      "title": "Stash: stop",
+      "id": "stop",
+      "run": [
+        "./stop.sh"
+      ],
+      "on": "folder",
+      "local": false
+    },
+    {
+      "title": "Stash: show or hide",
+      "id": "show",
+      "run": [
+        "./show.sh"
+      ],
+      "on": "folder",
+      "local": false
+    },
+    {
+      "title": "Stash: settings",
+      "id": "settings",
+      "run": [
+        "./settings.sh"
+      ],
+      "on": "folder",
+      "local": false
+    },
+    {
+      "title": "Stash: clear",
+      "id": "clear",
+      "run": [
+        "./clear.sh",
+        "%c"
+      ],
+      "on": "folder",
+      "local": false,
+      "choices": [
+        "printf",
+        "All shelves\\tall\\nShelf 1\\t1\\nShelf 2\\t2\\nShelf 3\\t3\\nShelf 4\\t4\\n"
+      ]
+    }
   ]
 }
