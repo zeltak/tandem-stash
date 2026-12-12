@@ -7,6 +7,8 @@ import ServiceManagement
 // takes them onto Tandem's shelves 1–4, through `tandem-fm --shelve`.
 
 let shelfCount = 4
+// Below the shelves: 5 sends with AirDrop, 6 uploads to paste.xinu.at.
+let airDropTile = 5, pasteTile = 6, tileCount = 6
 let zoneSizes: [CGFloat] = [190, 236, 290]
 let edgeGap: CGFloat = 18
 
@@ -29,6 +31,7 @@ enum Prefs {
         set { UserDefaults.standard.set(newValue, forKey: "size") }
     }
     static var zoneSize: CGFloat { zoneSizes[size] }
+    static var zoneHeight: CGFloat { zoneSize * 1.5 }  // three rows of two
     // A click on a shelf opens Tandem's pick window with its files on top.
     static var clickOpensPick: Bool {
         get { UserDefaults.standard.object(forKey: "clickOpensPick") as? Bool ?? true }
@@ -321,6 +324,94 @@ extension NSColor {
     }
 }
 
+// MARK: - paste.xinu.at
+
+// Uploads to paste.xinu.at (filebin) with the API key from
+// ~/.config/secrets.env (XINU_USER, XINU_APIKEY). Folders go up as a zip.
+// The key travels in the request body, never on a command line.
+enum Paste {
+    static let site = URL(string: "https://paste.xinu.at")!
+    static let secrets = NSHomeDirectory() + "/.config/secrets.env"
+
+    static func apiKey() -> String? {
+        guard let text = try? String(contentsOfFile: secrets, encoding: .utf8) else { return nil }
+        for raw in text.components(separatedBy: "\n") {
+            var line = raw.trimmingCharacters(in: .whitespaces)
+            if line.hasPrefix("export ") { line = String(line.dropFirst(7)).trimmingCharacters(in: .whitespaces) }
+            guard line.hasPrefix("XINU_APIKEY="), let eq = line.firstIndex(of: "=") else { continue }
+            var v = String(line[line.index(after: eq)...]).trimmingCharacters(in: .whitespaces)
+            if v.count >= 2, let f = v.first, f == v.last, f == "\"" || f == "'" { v = String(v.dropFirst().dropLast()) }
+            return v.isEmpty ? nil : v
+        }
+        return nil
+    }
+
+    // done gets the links, or an error to show.
+    static func upload(_ urls: [URL], done: @escaping (Result<[String], Error>) -> Void) {
+        func fail(_ text: String) {
+            DispatchQueue.main.async {
+                done(.failure(NSError(domain: "paste", code: 1, userInfo: [NSLocalizedDescriptionKey: text])))
+            }
+        }
+        guard let key = apiKey() else { return fail("no XINU_APIKEY in ~/.config/secrets.env") }
+        DispatchQueue.global().async {
+            var files: [URL] = []
+            var temp: [URL] = []
+            defer { temp.forEach { try? FileManager.default.removeItem(at: $0) } }
+            for url in urls {
+                var isDir: ObjCBool = false
+                FileManager.default.fileExists(atPath: url.path, isDirectory: &isDir)
+                guard isDir.boolValue else { files.append(url); continue }
+                let zip = FileManager.default.temporaryDirectory
+                    .appendingPathComponent(UUID().uuidString).appendingPathComponent(url.lastPathComponent + ".zip")
+                try? FileManager.default.createDirectory(at: zip.deletingLastPathComponent(), withIntermediateDirectories: true)
+                let p = Process()
+                p.executableURL = URL(fileURLWithPath: "/usr/bin/ditto")
+                p.arguments = ["-c", "-k", "--keepParent", url.path, zip.path]
+                guard (try? p.run()) != nil else { return fail("could not zip \(url.lastPathComponent)") }
+                p.waitUntilExit()
+                guard p.terminationStatus == 0 else { return fail("could not zip \(url.lastPathComponent)") }
+                files.append(zip)
+                temp.append(zip.deletingLastPathComponent())
+            }
+            let boundary = "stash-" + UUID().uuidString
+            var body = Data()
+            func field(_ name: String, _ value: String) {
+                body.append("--\(boundary)\r\nContent-Disposition: form-data; name=\"\(name)\"\r\n\r\n\(value)\r\n".data(using: .utf8)!)
+            }
+            field("apikey", key)
+            for (i, f) in files.enumerated() {
+                guard let data = try? Data(contentsOf: f) else { return fail("could not read \(f.lastPathComponent)") }
+                let name = f.lastPathComponent.replacingOccurrences(of: "\"", with: "'")
+                body.append("--\(boundary)\r\nContent-Disposition: form-data; name=\"file[\(i + 1)]\"; filename=\"\(name)\"\r\nContent-Type: application/octet-stream\r\n\r\n".data(using: .utf8)!)
+                body.append(data)
+                body.append("\r\n".data(using: .utf8)!)
+            }
+            body.append("--\(boundary)--\r\n".data(using: .utf8)!)
+            var request = URLRequest(url: site.appendingPathComponent("api/v2.1.0/file/upload"))
+            request.httpMethod = "POST"
+            request.setValue("multipart/form-data; boundary=\(boundary)", forHTTPHeaderField: "Content-Type")
+            request.timeoutInterval = 300
+            let sem = DispatchSemaphore(value: 0)
+            var result: Result<[String], Error> = .failure(NSError(domain: "paste", code: 1))
+            URLSession.shared.uploadTask(with: request, from: body) { data, _, error in
+                defer { sem.signal() }
+                if let error { result = .failure(error); return }
+                let json = data.flatMap { try? JSONSerialization.jsonObject(with: $0) as? [String: Any] } ?? [:]
+                if json["status"] as? String == "success", let d = json["data"] as? [String: Any],
+                   let links = d["urls"] as? [String], !links.isEmpty {
+                    result = .success(links)
+                } else {
+                    let message = json["message"] as? String ?? "unexpected answer from paste.xinu.at"
+                    result = .failure(NSError(domain: "paste", code: 2, userInfo: [NSLocalizedDescriptionKey: message]))
+                }
+            }.resume()
+            sem.wait()
+            DispatchQueue.main.async { done(result) }
+        }
+    }
+}
+
 // MARK: - The zone
 
 final class ZoneView: NSView {
@@ -358,24 +449,25 @@ final class ZoneView: NSView {
     private let pad: CGFloat = 14
     private let gap: CGFloat = 10
 
-    // Shelves 1 2 on top, 3 4 below.
+    // Shelves 1 2 on top, 3 4 below them, then AirDrop (5) and paste (6).
     func tileRect(_ i: Int) -> NSRect {
         let inner = bounds.insetBy(dx: pad, dy: pad)
-        let w = (inner.width - gap) / 2, h = (inner.height - gap) / 2
+        let w = (inner.width - gap) / 2, h = (inner.height - 2 * gap) / 3
         let col = CGFloat(i % 2), row = CGFloat(i / 2)
         return NSRect(x: inner.minX + col * (w + gap), y: inner.maxY - h - row * (h + gap), width: w, height: h)
     }
 
     func tile(at p: NSPoint) -> Int? {
-        (0..<shelfCount).first { tileRect($0).insetBy(dx: -gap / 2, dy: -gap / 2).contains(p) }
+        (0..<tileCount).first { tileRect($0).insetBy(dx: -gap / 2, dy: -gap / 2).contains(p) }
     }
 
     override func draw(_ dirtyRect: NSRect) {
         let c = palette
         c.base.withAlphaComponent(0.96).setFill()
         bounds.fill()
-        for i in 0..<shelfCount {
+        for i in 0..<tileCount {
             let r = tileRect(i)
+            let shelf = i < shelfCount
             let path = NSBezierPath(roundedRect: r, xRadius: 6, yRadius: 6)
             let lit = hover == i || flash?.shelf == i + 1
             (lit ? c.accent : c.tile).setFill()
@@ -387,7 +479,7 @@ final class ZoneView: NSView {
             let number = "\(i + 1)" as NSString
             let numberAttrs: [NSAttributedString.Key: Any] = [
                 .font: NSFont.systemFont(ofSize: 34, weight: .semibold),
-                .foregroundColor: lit ? c.accentText : (counts[i] == 0 ? c.dim : c.text),
+                .foregroundColor: lit ? c.accentText : (shelf && counts[i] == 0 ? c.dim : c.text),
             ]
             let ns = number.size(withAttributes: numberAttrs)
             number.draw(at: NSPoint(x: r.midX - ns.width / 2, y: r.midY - ns.height / 2 + 9), withAttributes: numberAttrs)
@@ -395,6 +487,10 @@ final class ZoneView: NSView {
             let caption: String
             if let f = flash, f.shelf == i + 1 {
                 caption = f.text
+            } else if i + 1 == airDropTile {
+                caption = hover == i && keyboard ? "↵ open AirDrop" : "AirDrop"
+            } else if i + 1 == pasteTile {
+                caption = hover == i && keyboard ? "↵ open the site" : "paste.xinu.at"
             } else if hover == i, keyboard {
                 caption = "↵ open  ·  x clear"
             } else if hover == i, onClick != nil {
@@ -450,8 +546,8 @@ final class Zone {
     private(set) var byMouse = false  // shown by the mouse, not at the edge
 
     init() {
-        let size = Prefs.zoneSize
-        panel = ZonePanel(contentRect: NSRect(x: 0, y: 0, width: size, height: size),
+        let size = Prefs.zoneSize, height = Prefs.zoneHeight
+        panel = ZonePanel(contentRect: NSRect(x: 0, y: 0, width: size, height: height),
                           styleMask: [.borderless, .nonactivatingPanel], backing: .buffered, defer: false)
         panel.isOpaque = false
         panel.backgroundColor = .clear
@@ -463,7 +559,7 @@ final class Zone {
         panel.acceptsMouseMovedEvents = true
 
         // A solid card in Tandem's colours (see Palette), not a blur.
-        let blur = NSView(frame: NSRect(x: 0, y: 0, width: size, height: size))
+        let blur = NSView(frame: NSRect(x: 0, y: 0, width: size, height: height))
         blur.wantsLayer = true
         blur.layer?.cornerRadius = 12
         blur.layer?.masksToBounds = true
@@ -482,9 +578,9 @@ final class Zone {
     }
 
     private func edgeFrame(on screen: NSScreen) -> NSRect {
-        let frame = screen.visibleFrame, size = Prefs.zoneSize
+        let frame = screen.visibleFrame, size = Prefs.zoneSize, height = Prefs.zoneHeight
         let x = Prefs.leftEdge ? frame.minX + edgeGap : frame.maxX - size - edgeGap
-        return NSRect(x: x, y: frame.midY - size / 2, width: size, height: size)
+        return NSRect(x: x, y: frame.midY - height / 2, width: size, height: height)
     }
 
     // Beside the mouse, on the side of the chosen edge if it fits: close, but
@@ -495,8 +591,9 @@ final class Zone {
         let fitsRight = right + size <= frame.maxX - edgeGap, fitsLeft = left >= frame.minX + edgeGap
         var x = Prefs.leftEdge ? (fitsLeft ? left : right) : (fitsRight ? right : left)
         x = min(max(x, frame.minX + edgeGap), frame.maxX - size - edgeGap)
-        let y = min(max(m.y - size / 2, frame.minY + edgeGap), frame.maxY - size - edgeGap)
-        return NSRect(x: x, y: y, width: size, height: size)
+        let height = Prefs.zoneHeight
+        let y = min(max(m.y - height / 2, frame.minY + edgeGap), frame.maxY - height - edgeGap)
+        return NSRect(x: x, y: y, width: size, height: height)
     }
 
     func show(byMouse: Bool, key: Bool = false) {
@@ -852,6 +949,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     private func drop(_ urls: [URL], on shelf: Int) {
         dropped = true
+        if shelf == airDropTile { return airDrop(urls) }
+        if shelf == pasteTile { return paste(urls) }
         let paths = urls.map(\.path)
         zone.view.flash = (shelf, "adding…")
         Tandem.shelve(paths, on: shelf) { [weak self] result in
@@ -885,7 +984,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             return
         }
         pinned = true
-        zone.view.onClick = Prefs.clickOpensPick ? { [weak self] shelf in self?.openPick(shelf) } : nil
+        zone.view.onClick = Prefs.clickOpensPick ? { [weak self] tile in self?.activate(tile) } : nil
         zone.show(byMouse: Prefs.nearMouse, key: true)
         zone.view.keyboard = true
         zone.view.hover = 0  // keys start on shelf 1
@@ -898,18 +997,77 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         guard pinned else { return false }
         let current = zone.view.hover ?? 0
         switch e.keyCode {
-        case 123: zone.view.hover = (current + shelfCount - 1) % shelfCount  // ←
-        case 124: zone.view.hover = (current + 1) % shelfCount               // →
-        case 125, 126: zone.view.hover = (current + 2) % shelfCount          // ↓ ↑: the other row
-        case 36, 76: openPick(current + 1)                                   // Return, Enter
+        case 123: zone.view.hover = (current + tileCount - 1) % tileCount  // ←
+        case 124: zone.view.hover = (current + 1) % tileCount              // →
+        case 125: zone.view.hover = (current + 2) % tileCount              // ↓ the row below
+        case 126: zone.view.hover = (current + tileCount - 2) % tileCount  // ↑ the row above
+        case 36, 76: activate(current + 1)                                 // Return, Enter
         default:
             switch e.charactersIgnoringModifiers?.lowercased() {
-            case "x": clearShelf(current + 1)
-            case let c? where ("1"..."4").contains(c) && c.count == 1: zone.view.hover = Int(c)! - 1
+            case "x": if current < shelfCount { clearShelf(current + 1) }
+            case let c? where ("1"..."6").contains(c) && c.count == 1: zone.view.hover = Int(c)! - 1
             default: return false
             }
         }
         return true
+    }
+
+    // Return or a click: a shelf opens in the pick window, 5 the AirDrop
+    // window, 6 the paste site.
+    private func activate(_ tile: Int) {
+        switch tile {
+        case airDropTile:
+            close()
+            NSWorkspace.shared.open(URL(fileURLWithPath: "/System/Library/CoreServices/Finder.app/Contents/Applications/AirDrop.app"))
+        case pasteTile:
+            close()
+            NSWorkspace.shared.open(Paste.site)
+        default:
+            openPick(tile)
+        }
+    }
+
+    // Dropped on 5: macOS's AirDrop sheet with these files, devices to pick.
+    private func airDrop(_ urls: [URL]) {
+        guard let service = NSSharingService(named: .sendViaAirDrop), service.canPerform(withItems: urls) else {
+            finish(airDropTile, "no AirDrop", status: "AirDrop is not available")
+            return
+        }
+        finish(airDropTile, "AirDrop…", status: "AirDrop: \(urls.count) item(s)")
+        NSApp.activate(ignoringOtherApps: true)  // the sheet needs us in front
+        service.perform(withItems: urls)
+    }
+
+    // Dropped on 6: uploaded to paste.xinu.at, the links on the clipboard.
+    private func paste(_ urls: [URL]) {
+        zone.view.flash = (pasteTile, "uploading…")
+        Paste.upload(urls) { [weak self] result in
+            switch result {
+            case .success(let links):
+                NSPasteboard.general.clearContents()
+                NSPasteboard.general.setString(links.joined(separator: "\n"), forType: .string)
+                self?.finish(pasteTile, links.count == 1 ? "link copied" : "\(links.count) links copied",
+                             status: "Uploaded: " + links.joined(separator: " "))
+            case .failure(let error):
+                self?.finish(pasteTile, "failed", status: "Upload failed: \(error.localizedDescription)")
+            }
+        }
+    }
+
+    // A tile's result, then the zone goes as after a drop on a shelf.
+    private func finish(_ tile: Int, _ text: String, status: String) {
+        zone.view.flash = (tile, text)
+        setStatus(status)
+        if pinned {
+            DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) { [weak self] in
+                if self?.zone.view.flash?.shelf == tile { self?.zone.view.flash = nil }
+            }
+        } else if zone.byMouse {
+            zone.slideToEdge()
+            zone.hide(after: 1.5)
+        } else {
+            zone.hide(after: 1.2)
+        }
     }
 
     private func clearShelf(_ shelf: Int) {
