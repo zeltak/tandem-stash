@@ -139,10 +139,18 @@ enum Tandem {
 
     // Older Tandems don't know --shelve or --clear-shelves and would open a
     // window instead: look for the option in the program before using it.
+    // Remembered per program and its date, so the file is read only once.
+    private static var known: [String: Bool] = [:]
     static func knows(_ option: String, _ bin: String) -> Bool {
+        let date = (try? FileManager.default.attributesOfItem(atPath: bin)[.modificationDate] as? Date)?
+            .timeIntervalSince1970 ?? 0
+        let key = "\(bin)|\(date)|\(option)"
+        if let answer = known[key] { return answer }
         guard let data = FileManager.default.contents(atPath: bin) else { return false }
-        return data.range(of: option.data(using: .utf16LittleEndian)!) != nil
+        let answer = data.range(of: option.data(using: .utf16LittleEndian)!) != nil
             || data.range(of: option.data(using: .utf8)!) != nil
+        known[key] = answer
+        return answer
     }
     static func canShelve(_ bin: String) -> Bool { knows("--shelve", bin) }
 
@@ -172,8 +180,31 @@ enum Tandem {
         }
     }
 
-    // How many items each shelf holds, from Tandem's state.toml.
+    // How many items each shelf holds: `tandem-fm --shelves --counts`
+    // ("1<TAB>n" per line), or Tandem's state.toml for an older Tandem.
     static func shelfCounts() -> [Int] {
+        if let bin = binary(), knows("--shelves", bin) {
+            let p = Process()
+            p.executableURL = URL(fileURLWithPath: bin)
+            p.arguments = ["--shelves", "--counts"]
+            let out = Pipe()
+            p.standardOutput = out
+            p.standardError = FileHandle.nullDevice
+            if (try? p.run()) != nil {
+                let text = String(data: out.fileHandleForReading.readDataToEndOfFile(), encoding: .utf8) ?? ""
+                p.waitUntilExit()
+                var counts = [Int](repeating: 0, count: shelfCount)
+                for line in text.split(separator: "\n") {
+                    let f = line.split(separator: "\t")
+                    if f.count == 2, let n = Int(f[0]), let c = Int(f[1]), n >= 1, n <= shelfCount { counts[n - 1] = c }
+                }
+                if p.terminationStatus == 0 { return counts }
+            }
+        }
+        return stateFileCounts()
+    }
+
+    private static func stateFileCounts() -> [Int] {
         var counts = [Int](repeating: 0, count: shelfCount)
         let path = configDir.map { $0 + "/tandem-fm/state.toml" }
             ?? NSHomeDirectory() + "/Library/Preferences/State/tandem-fm/state.toml"

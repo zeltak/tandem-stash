@@ -14,7 +14,8 @@ Its tiles, two by three:
 - **1–4:** dropping puts the files on that Tandem shelf with
   `tandem-fm --shelve --shelf N` (the files stay where they are), and an
   open Tandem shows them on its shelf bar at once. Each tile shows how many
-  items its shelf holds, read from Tandem's `state.toml`.
+  items its shelf holds, from `tandem-fm --shelves --counts` (Tandem's
+  `state.toml` for an older Tandem).
 - **5:** macOS's AirDrop sheet opens with the files, to pick a device.
 - **6:** the files are uploaded to [paste.xinu.at](https://paste.xinu.at)
   (folders as a zip) and the links go on the clipboard. The API key is read
@@ -43,7 +44,8 @@ drag pasteboard, which needs no special permission.
   dark or light theme by the Mac's appearance), from Tandem's themes folder
   or from the shipped themes copied into the app at build time.
 - Needs a Tandem with `tandem-fm --shelve`; `--pick --shelf` for opening a
-  shelf, `--clear-shelves` for clearing.
+  shelf, `--clear-shelves` for clearing, `--shelves --counts` for the counts
+  (all in Tandem's main since December 2026).
 - For testing, `TANDEM_CONFIG_DIR` points it (and the Tandem it runs) at
   another settings folder, and `defaults write org.zeltak.tandem-stash
   tandemBinary /path/to/tandem-fm` at another Tandem.
@@ -58,7 +60,7 @@ to Tandem is plain command lines and files, so it carries over as is:
 | Shelving | `tandem-fm --shelve --shelf N paths…` | the same |
 | Open a shelf | `tandem-fm --pick --shelf N` | the same |
 | Clear | `tandem-fm --clear-shelves [N]` | the same |
-| Counts | `[shelves]` in `state.toml` | the same file under `~/.local/state` |
+| Counts | `tandem-fm --shelves --counts` | the same |
 | Theme | `[view] theme` in `tandem-fm.toml`, theme JSON | the same; or Tandem's own `Theme` code if it lives in Tandem |
 | Noticing a drag anywhere | a global mouse-drag monitor plus the drag pasteboard's change count (`Watcher`) | the hard part: X11 can watch XDND selection ownership; Wayland gives other clients no global drag events, so there it may have to be shown by a key, a hot corner or a layer-shell edge strip that accepts drops |
 | The panel | borderless non-activating `NSPanel` above other windows, accepts file drops | a frameless always-on-top Qt window (`Qt::Tool`, `Qt::WindowStaysOnTopHint`), or a layer-shell surface on Wayland |
