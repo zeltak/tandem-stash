@@ -567,6 +567,15 @@ final class ZonePanel: NSPanel {
     override func keyDown(with event: NSEvent) {
         if onKey?(event) != true { super.keyDown(with: event) }
     }
+    // ⌘Q or ⌘W while the stash has the keys: close the stash, never quit it.
+    override func performKeyEquivalent(with event: NSEvent) -> Bool {
+        let key = event.charactersIgnoringModifiers?.lowercased()
+        if event.modifierFlags.contains(.command), key == "q" || key == "w" {
+            onEscape?()
+            return true
+        }
+        return super.performKeyEquivalent(with: event)
+    }
     override func cancelOperation(_ sender: Any?) { onEscape?() }
 }
 
@@ -919,7 +928,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         let prefs = NSMenuItem(title: "Settings…", action: #selector(openSettings), keyEquivalent: ",")
         prefs.target = self
         menu.addItem(prefs)
-        menu.addItem(NSMenuItem(title: "Quit Tandem Stash", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q"))
+        // No ⌘Q: the stash takes the keys while it's shown, and a ⌘Q meant for
+        // the app behind it must not quit the stash.
+        menu.addItem(NSMenuItem(title: "Quit Tandem Stash", action: #selector(NSApplication.terminate(_:)), keyEquivalent: ""))
         item.menu = menu
         if let bin = Tandem.binary() {
             setStatus(Tandem.canShelve(bin) ? "Drag files anywhere to shelve them" : "Tandem is too old: update it for --shelve")
