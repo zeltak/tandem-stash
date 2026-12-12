@@ -218,12 +218,64 @@ enum Tandem {
     }
 }
 
+// MARK: - Colours
+
+// Tandem's own theme, so the stash looks like the app it feeds: the theme
+// named in tandem-fm.toml, read from Tandem's themes folder. Shipped themes
+// aren't in that folder; then Tidepool Dark's colours are used.
+struct Palette {
+    var base = NSColor(hex: "#223645")!
+    var tile = NSColor(hex: "#2B4356")!
+    var edge = NSColor(hex: "#4A687B")!
+    var text = NSColor(hex: "#F7F3F9")!
+    var dim = NSColor(hex: "#B3C1CD")!
+    var accent = NSColor(hex: "#5BD0D6")!
+    var accentText = NSColor(hex: "#11232D")!
+
+    static func current() -> Palette {
+        var p = Palette()
+        let home = FileManager.default.homeDirectoryForCurrentUser
+        let toml = home.appendingPathComponent("Library/Preferences/tandem-fm/tandem-fm.toml")
+        guard let settings = try? String(contentsOf: toml, encoding: .utf8),
+              let line = settings.split(separator: "\n").first(where: {
+                  $0.trimmingCharacters(in: .whitespaces).hasPrefix("theme =") }),
+              let name = line.split(separator: "\"").dropFirst().first else { return p }
+        let file = home.appendingPathComponent("Library/Application Support/tandem-fm/themes/\(name).json")
+        guard let data = try? Data(contentsOf: file),
+              let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+              let c = json["colors"] as? [String: String] else { return p }
+        func pick(_ keys: String...) -> NSColor? { keys.lazy.compactMap { c[$0].flatMap(NSColor.init(hex:)) }.first }
+        p.base = pick("base") ?? p.base
+        p.tile = pick("window", "header") ?? p.tile
+        p.edge = pick("control", "border") ?? p.edge
+        p.text = pick("text") ?? p.text
+        p.dim = pick("dimText") ?? p.dim
+        p.accent = pick("accent") ?? p.accent
+        p.accentText = pick("activeRowText", "accentText") ?? p.accentText
+        return p
+    }
+}
+
+extension NSColor {
+    // "#RRGGBB" or "#RRGGBBAA", as in Tandem's themes.
+    convenience init?(hex: String) {
+        var h = hex.trimmingCharacters(in: .whitespaces)
+        guard h.hasPrefix("#") else { return nil }
+        h.removeFirst()
+        guard h.count == 6 || h.count == 8, let v = UInt64(h, radix: 16) else { return nil }
+        let rgba = h.count == 6 ? (v << 8) | 0xFF : v
+        self.init(srgbRed: CGFloat((rgba >> 24) & 0xFF) / 255, green: CGFloat((rgba >> 16) & 0xFF) / 255,
+                  blue: CGFloat((rgba >> 8) & 0xFF) / 255, alpha: CGFloat(rgba & 0xFF) / 255)
+    }
+}
+
 // MARK: - The zone
 
 final class ZoneView: NSView {
     var counts = [Int](repeating: 0, count: shelfCount) { didSet { needsDisplay = true } }
     var hover: Int? { didSet { if hover != oldValue { needsDisplay = true } } }
     var flash: (shelf: Int, text: String)? { didSet { needsDisplay = true } }
+    var palette = Palette() { didSet { needsDisplay = true } }
     var onDrop: ((Int, [URL]) -> Void)?
     var onClick: ((Int) -> Void)?  // set while a click on a shelf does something
 
@@ -266,23 +318,23 @@ final class ZoneView: NSView {
     }
 
     override func draw(_ dirtyRect: NSRect) {
-        let accent = NSColor.controlAccentColor
-        NSColor.black.withAlphaComponent(0.28).setFill()
+        let c = palette
+        c.base.withAlphaComponent(0.96).setFill()
         bounds.fill()
         for i in 0..<shelfCount {
             let r = tileRect(i)
-            let path = NSBezierPath(roundedRect: r, xRadius: 14, yRadius: 14)
+            let path = NSBezierPath(roundedRect: r, xRadius: 6, yRadius: 6)
             let lit = hover == i || flash?.shelf == i + 1
-            (lit ? accent.withAlphaComponent(0.55) : NSColor.white.withAlphaComponent(0.10)).setFill()
+            (lit ? c.accent : c.tile).setFill()
             path.fill()
-            (lit ? accent : NSColor.white.withAlphaComponent(0.22)).setStroke()
+            (lit ? c.accent : c.edge.withAlphaComponent(0.45)).setStroke()
             path.lineWidth = lit ? 2 : 1
             path.stroke()
 
             let number = "\(i + 1)" as NSString
             let numberAttrs: [NSAttributedString.Key: Any] = [
                 .font: NSFont.systemFont(ofSize: 34, weight: .semibold),
-                .foregroundColor: NSColor.white.withAlphaComponent(lit ? 1 : 0.85),
+                .foregroundColor: lit ? c.accentText : (counts[i] == 0 ? c.dim : c.text),
             ]
             let ns = number.size(withAttributes: numberAttrs)
             number.draw(at: NSPoint(x: r.midX - ns.width / 2, y: r.midY - ns.height / 2 + 9), withAttributes: numberAttrs)
@@ -297,7 +349,7 @@ final class ZoneView: NSView {
             }
             let capAttrs: [NSAttributedString.Key: Any] = [
                 .font: NSFont.systemFont(ofSize: 11, weight: .medium),
-                .foregroundColor: NSColor.white.withAlphaComponent(0.75),
+                .foregroundColor: lit ? c.accentText.withAlphaComponent(0.8) : c.dim,
             ]
             let cs = (caption as NSString).size(withAttributes: capAttrs)
             (caption as NSString).draw(at: NSPoint(x: r.midX - cs.width / 2, y: r.midY - cs.height / 2 - 20), withAttributes: capAttrs)
@@ -351,13 +403,10 @@ final class Zone {
         panel.alphaValue = 0
         panel.acceptsMouseMovedEvents = true
 
-        let blur = NSVisualEffectView(frame: NSRect(x: 0, y: 0, width: size, height: size))
-        blur.appearance = NSAppearance(named: .vibrantDark)  // readable over light and dark windows alike
-        blur.material = .hudWindow
-        blur.blendingMode = .behindWindow
-        blur.state = .active
+        // A solid card in Tandem's colours (see Palette), not a blur.
+        let blur = NSView(frame: NSRect(x: 0, y: 0, width: size, height: size))
         blur.wantsLayer = true
-        blur.layer?.cornerRadius = 24
+        blur.layer?.cornerRadius = 12
         blur.layer?.masksToBounds = true
         blur.autoresizingMask = [.width, .height]
         view = ZoneView(frame: blur.bounds)
@@ -395,6 +444,9 @@ final class Zone {
         hideWork?.cancel()
         guard let screen = screen() else { return }
         self.byMouse = byMouse
+        view.palette = Palette.current()  // a changed theme shows the next time
+        panel.contentView?.layer?.borderColor = view.palette.edge.withAlphaComponent(0.6).cgColor
+        panel.contentView?.layer?.borderWidth = 1
         panel.setFrame(byMouse ? mouseFrame(on: screen) : edgeFrame(on: screen), display: true)
         view.counts = Tandem.shelfCounts()
         view.flash = nil
