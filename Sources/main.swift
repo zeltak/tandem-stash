@@ -134,11 +134,39 @@ enum Tandem {
         return candidates.first { FileManager.default.isExecutableFile(atPath: $0) }
     }
 
-    // Older Tandems don't know --shelve and would open a window instead.
-    static func canShelve(_ bin: String) -> Bool {
+    // Older Tandems don't know --shelve or --clear-shelves and would open a
+    // window instead: look for the option in the program before using it.
+    static func knows(_ option: String, _ bin: String) -> Bool {
         guard let data = FileManager.default.contents(atPath: bin) else { return false }
-        let utf16 = "--shelve".data(using: .utf16LittleEndian)!
-        return data.range(of: utf16) != nil || data.range(of: "--shelve".data(using: .utf8)!) != nil
+        return data.range(of: option.data(using: .utf16LittleEndian)!) != nil
+            || data.range(of: option.data(using: .utf8)!) != nil
+    }
+    static func canShelve(_ bin: String) -> Bool { knows("--shelve", bin) }
+
+    // Takes everything off a shelf (the files stay); done gets an error, if any.
+    static func clear(shelf: Int, done: @escaping (String?) -> Void) {
+        guard let bin = binary() else { return done("Tandem.app was not found") }
+        guard knows("--clear-shelves", bin) else { return done("this Tandem is too old for tandem-fm --clear-shelves") }
+        DispatchQueue.global().async {
+            let p = Process()
+            p.executableURL = URL(fileURLWithPath: bin)
+            p.arguments = ["--clear-shelves", String(shelf)]
+            let err = Pipe()
+            p.standardError = err
+            p.standardOutput = FileHandle.nullDevice
+            var problem: String?
+            do {
+                try p.run()
+                p.waitUntilExit()
+                if p.terminationStatus != 0 {
+                    problem = String(data: err.fileHandleForReading.readDataToEndOfFile(), encoding: .utf8)?
+                        .trimmingCharacters(in: .whitespacesAndNewlines) ?? "failed"
+                }
+            } catch {
+                problem = error.localizedDescription
+            }
+            DispatchQueue.main.async { done(problem) }
+        }
     }
 
     // How many items each shelf holds, from Tandem's state.toml.
@@ -300,6 +328,7 @@ final class ZoneView: NSView {
     var hover: Int? { didSet { if hover != oldValue { needsDisplay = true } } }
     var flash: (shelf: Int, text: String)? { didSet { needsDisplay = true } }
     var palette = Palette.tandemDark { didSet { needsDisplay = true } }
+    var keyboard = false { didSet { needsDisplay = true } }  // shown by the shortcut: keys pick a shelf
     var onDrop: ((Int, [URL]) -> Void)?
     var onClick: ((Int) -> Void)?  // set while a click on a shelf does something
 
@@ -319,7 +348,7 @@ final class ZoneView: NSView {
 
     override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
     override func mouseMoved(with e: NSEvent) { if onClick != nil { hover = tile(at: convert(e.locationInWindow, from: nil)) } }
-    override func mouseExited(with e: NSEvent) { if onClick != nil { hover = nil } }
+    override func mouseExited(with e: NSEvent) { if onClick != nil && !keyboard { hover = nil } }
     override func mouseDown(with e: NSEvent) {}
     override func mouseUp(with e: NSEvent) {
         guard let onClick, let i = tile(at: convert(e.locationInWindow, from: nil)) else { return }
@@ -366,6 +395,8 @@ final class ZoneView: NSView {
             let caption: String
             if let f = flash, f.shelf == i + 1 {
                 caption = f.text
+            } else if hover == i, keyboard {
+                caption = "↵ open  ·  x clear"
             } else if hover == i, onClick != nil {
                 caption = "open in Tandem"
             } else {
@@ -404,7 +435,11 @@ final class ZoneView: NSView {
 // Takes keys without bringing the app forward: Esc closes it.
 final class ZonePanel: NSPanel {
     var onEscape: (() -> Void)?
+    var onKey: ((NSEvent) -> Bool)?  // true: handled
     override var canBecomeKey: Bool { true }
+    override func keyDown(with event: NSEvent) {
+        if onKey?(event) != true { super.keyDown(with: event) }
+    }
     override func cancelOperation(_ sender: Any?) { onEscape?() }
 }
 
@@ -795,6 +830,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private func setUpZone() {
         zone.view.onDrop = { [weak self] shelf, urls in self?.drop(urls, on: shelf) }
         zone.panel.onEscape = { [weak self] in self?.close() }
+        zone.panel.onKey = { [weak self] e in self?.key(e) ?? false }
     }
 
     private func dragStarted() {
@@ -851,11 +887,47 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         pinned = true
         zone.view.onClick = Prefs.clickOpensPick ? { [weak self] shelf in self?.openPick(shelf) } : nil
         zone.show(byMouse: Prefs.nearMouse, key: true)
+        zone.view.keyboard = true
+        zone.view.hover = 0  // keys start on shelf 1
         refreshMenu()
+    }
+
+    // While shown by the shortcut: arrows (and 1–4) pick a shelf, Return opens
+    // it in Tandem's pick window, x takes everything off it.
+    private func key(_ e: NSEvent) -> Bool {
+        guard pinned else { return false }
+        let current = zone.view.hover ?? 0
+        switch e.keyCode {
+        case 123: zone.view.hover = (current + shelfCount - 1) % shelfCount  // ←
+        case 124: zone.view.hover = (current + 1) % shelfCount               // →
+        case 125, 126: zone.view.hover = (current + 2) % shelfCount          // ↓ ↑: the other row
+        case 36, 76: openPick(current + 1)                                   // Return, Enter
+        default:
+            switch e.charactersIgnoringModifiers?.lowercased() {
+            case "x": clearShelf(current + 1)
+            case let c? where ("1"..."4").contains(c) && c.count == 1: zone.view.hover = Int(c)! - 1
+            default: return false
+            }
+        }
+        return true
+    }
+
+    private func clearShelf(_ shelf: Int) {
+        zone.view.flash = (shelf, "clearing…")
+        Tandem.clear(shelf: shelf) { [weak self] problem in
+            guard let self else { return }
+            self.zone.view.counts = Tandem.shelfCounts()
+            self.zone.view.flash = (shelf, problem == nil ? "cleared" : "failed")
+            self.setStatus(problem.map { "Clearing failed: \($0)" } ?? "Shelf \(shelf) cleared")
+            DispatchQueue.main.asyncAfter(deadline: .now() + 1.2) { [weak self] in
+                if self?.zone.view.flash?.shelf == shelf { self?.zone.view.flash = nil }
+            }
+        }
     }
 
     private func close() {
         pinned = false
+        zone.view.keyboard = false
         zone.view.onClick = nil
         zone.hide()
         refreshMenu()
