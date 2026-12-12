@@ -772,13 +772,22 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         refreshMenu()
     }
 
-    // tandem-stash://settings (Tandem's "Stash: settings") and tandem-stash://show.
+    // URLs, for Tandem's commands and for anything that opens a URL
+    // (Keyboard Maestro, Raycast, Shortcuts, a Stream Deck, `open`):
+    //   tandem-stash://toggle    show the stash, or hide it when it's up
+    //   tandem-stash://show      the same (what Tandem's "Stash: show or hide" sends)
+    //   tandem-stash://open      show it; nothing when it's up already
+    //   tandem-stash://hide      hide it; nothing when it's hidden
+    //   tandem-stash://settings  the settings window
     func application(_ application: NSApplication, open urls: [URL]) {
         for url in urls where url.scheme == "tandem-stash" {
-            switch url.host {
+            let shown = pinned || zone.isShown
+            switch url.host?.lowercased() {
             case "settings": openSettings()
-            case "show": toggleShown()
-            default: break
+            case "toggle", "show": toggleShown()
+            case "open": if !shown { toggleShown() }
+            case "hide", "close": if shown { close() }
+            default: NSSound.beep()
             }
         }
     }
